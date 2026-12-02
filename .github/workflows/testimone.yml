@@ -1,0 +1,60 @@
+# Il Testimone: ogni 5 minuti controlla che il proxy (e gli altri servizi) rispondano.
+# Gira su GitHub, fuori da Render: se cade Render, lui se ne accorge lo stesso e
+# manda la notifica ad Argo direttamente da Firebase.
+name: Testimone
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      prova:
+        description: 'Manda una notifica di prova ad Argo'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write        # solo per il battito mensile (battito.txt), che tiene acceso il cron
+
+concurrency:
+  group: testimone
+  cancel-in-progress: false
+
+jobs:
+  guarda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Stato del giro precedente
+        uses: actions/cache/restore@v4
+        with:
+          path: stato.json
+          key: testimone-${{ github.run_id }}
+          restore-keys: testimone-
+      - name: Controlla
+        env:
+          FCM_SERVICE_ACCOUNT: ${{ secrets.FCM_SERVICE_ACCOUNT }}
+          ARGO_ARGOMENTO: ${{ secrets.ARGO_ARGOMENTO }}
+          SERVIZI: ${{ vars.SERVIZI }}
+          PROVA: ${{ inputs.prova }}
+        run: node testimone.js
+      - name: Salva lo stato
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: stato.json
+          key: testimone-${{ github.run_id }}
+      - name: Battito mensile
+        # GitHub spegne i cron dei repo fermi da 60 giorni: un commit al mese lo evita.
+        run: |
+          if [ -f battito.txt ] && [ $(( $(date +%s) - $(date -d "$(cat battito.txt)" +%s) )) -lt 2592000 ]; then exit 0; fi
+          date -u +%Y-%m-%dT%H:%M:%SZ > battito.txt
+          git config user.name "testimone"
+          git config user.email "testimone@users.noreply.github.com"
+          git add battito.txt
+          git commit -m "battito del Testimone"
+          git push
